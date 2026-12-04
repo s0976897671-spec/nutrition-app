@@ -305,3 +305,98 @@ async function analyze(file) {
     setStatus("分析失敗：" + e.message, true);
   }
 }
+function total(list) {
+  let t = { kcal: 0, protein: 0, fat: 0, carb: 0 };
+  for (let i = 0; i < list.length; i++) {
+    t.kcal += list[i].kcal; t.protein += list[i].protein; t.fat += list[i].fat; t.carb += list[i].carb;
+  }
+  return t;
+}
+
+function showAI() {
+  let html = "";
+  for (let i = 0; i < current.length; i++) {
+    html += '<div class="food"><span>' + esc(current[i].name) + '<small>' + esc(current[i].portion) + '</small></span><b>' +
+            Math.round(current[i].kcal) + ' 大卡</b></div>';
+  }
+  let t = total(current);
+  html += '<div class="food"><b>合計</b><b>' + Math.round(t.kcal) + ' 大卡</b></div>' +
+    '<div class="hint">蛋白質 ' + Math.round(t.protein) + ' g　脂肪 ' + Math.round(t.fat) + ' g　碳水 ' + Math.round(t.carb) + ' g</div>' +
+    '<label class="f" for="serving" style="margin-top:12px">份數（可修正 AI 的份量估計）</label>' +
+    '<input id="serving" type="number" inputmode="decimal" value="1" step="0.5" min="0.5">' +
+    '<button id="add">加入今日紀錄</button>';
+  $("aiResult").innerHTML = html;
+
+  $("add").onclick = function () {
+    let n = parseFloat($("serving").value) || 1;
+    let t2 = total(current);
+    log.push({ name: current.map(function (x) { return x.name; }).join("、"),
+               kcal: t2.kcal * n, protein: t2.protein * n, fat: t2.fat * n, carb: t2.carb * n });
+    save(localStorage, "log", { date: today, items: log });
+    $("aiResult").innerHTML = ""; $("prev").style.display = "none"; current = null;
+    renderToday();
+  };
+}
+
+// ===== 3. 今日攝取與目標 =====
+function macroRow(label, value, target, color) {
+  let pct = target ? Math.min(100, value / target * 100) : 0;
+  let over = target && value > target;
+  return '<div class="mrow"><div class="t"><span>' + label + '</span><span>' + Math.round(value) +
+    (target ? " / " + Math.round(target) : "") + ' g</span></div><div class="bar"><i style="width:' + pct +
+    '%;background:' + (over ? "var(--over)" : color) + '"></i></div></div>';
+}
+
+function renderToday() {
+  let t = total(log), g = goal;
+  let C = 339.3;
+  let ratio = g ? Math.min(1, t.kcal / g.kcal) : 0;
+  $("fg").style.strokeDashoffset = C * (1 - ratio);
+  $("fg").setAttribute("class", "fg" + (g && t.kcal > g.kcal ? " over" : ""));
+  $("ringNum").textContent = Math.round(t.kcal);
+  $("ringSub").textContent = g ? "/ " + Math.round(g.kcal) + " 大卡" : "大卡";
+
+  if (!g) { $("left").innerHTML = '<span class="hint">先在上方計算每日目標，就能看到剩餘熱量。</span>'; }
+  else if (t.kcal <= g.kcal) { $("left").innerHTML = '今天還可以吃<br><b>' + Math.round(g.kcal - t.kcal) + '</b> 大卡'; }
+  else { $("left").innerHTML = '已超過目標<br><b style="color:var(--over)">' + Math.round(t.kcal - g.kcal) + '</b> 大卡'; }
+
+  $("bars").innerHTML = macroRow("碳水", t.carb, g && g.carb, "var(--carb)") +
+    macroRow("蛋白質", t.protein, g && g.protein, "var(--pro)") +
+    macroRow("脂肪", t.fat, g && g.fat, "var(--fat)");
+
+  let html = "";
+  for (let i = 0; i < log.length; i++) {
+    html += '<div class="item"><span>' + esc(log[i].name) + '　<b>' + Math.round(log[i].kcal) +
+            ' 大卡</b></span><button class="mini" data-i="' + i + '">刪除</button></div>';
+  }
+  $("log").innerHTML = html || '<p class="hint" style="margin-bottom:6px">還沒有紀錄，先拍一張餐點照片吧。</p>';
+}
+
+// ===== 事件 =====
+$("calc").onclick = compute;
+$("pick").onclick = function () { $("photo").click(); };
+$("photo").onchange = function () { if (this.files[0]) analyze(this.files[0]); this.value = ""; };
+$("log").onclick = function (e) {
+  let i = e.target.getAttribute("data-i");
+  if (i !== null) { log.splice(parseInt(i, 10), 1); save(localStorage, "log", { date: today, items: log }); renderToday(); }
+};
+$("clear").onclick = function () { log = []; save(localStorage, "log", { date: today, items: [] }); renderToday(); };
+
+// ===== 載入先前資料 =====
+(function init() {
+  let p = load(localStorage, "profile");
+  renderActs(p ? p.act : 0);
+  if (p) {
+    document.querySelector('input[name="sex"][value="' + p.sex + '"]').checked = true;
+    $("age").value = p.age; $("h").value = p.h; $("w").value = p.w;
+    compute();
+  }
+  let l = load(localStorage, "log");
+  if (l && l.date === today && Array.isArray(l.items)) log = l.items;
+  let k = load(sessionStorage, "gkey");
+  if (k) $("key").value = k;
+  renderToday();
+})();
+</script>
+</body>
+</html>
