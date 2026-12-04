@@ -174,3 +174,134 @@ const $ = function (id) { return document.getElementById(id); };
 function save(storage, k, v) { try { storage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 function load(storage, k) { try { return JSON.parse(storage.getItem(k)); } catch (e) { return null; } }
 function esc(s) { return String(s).replace(/[&<>"]/g, function (c) {
+
+// ===== 畫出活動量選項 =====
+function renderActs(selected) {
+  let html = "";
+  for (let i = 0; i < ACT.length; i++) {
+    html += '<label class="act"><input type="radio" name="act" value="' + i + '"' + (i === selected ? " checked" : "") + '>' +
+      '<span class="actbody"><b>' + ACT[i].name + '</b><em>× ' + ACT[i].f + '</em><small>' + ACT[i].d + '</small></span></label>';
+  }
+  $("acts").innerHTML = html;
+}
+
+// ===== 1. 身體數據（公式與 App Inventor 相同）=====
+function compute() {
+  let w = parseFloat($("w").value), h = parseFloat($("h").value), age = parseFloat($("age").value);
+  let sex = document.querySelector('input[name="sex"]:checked').value;
+  let actIndex = parseInt(document.querySelector('input[name="act"]:checked').value, 10);
+  if (!(w > 0 && h > 0 && age > 0)) { $("res").innerHTML = '<p class="hint">請輸入完整的年齡、身高、體重。</p>'; return; }
+
+  let bmi = w / ((h / 100) * (h / 100));
+  let bmiText = bmi < 18.5 ? "體重過輕" : (bmi < 25 ? "體重正常" : "體重過重");
+  let bmr = 10 * w + 6.25 * h - 5 * age + (sex === "男" ? 5 : -161);
+  let tdee = bmr * ACT[actIndex].f;
+
+  goal = { kcal: tdee, carb: tdee * 0.5 / 4, protein: tdee * 0.2 / 4, fat: tdee * 0.3 / 9, water: w * 35 };
+
+  $("res").innerHTML =
+    '<div style="margin-bottom:10px">BMI <b>' + bmi.toFixed(1) + '</b><span class="badge">' + bmiText + '</span></div>' +
+    '<div class="grid">' +
+      '<div class="stat"><span>基礎代謝 BMR</span><b>' + Math.round(bmr) + '</b> 大卡</div>' +
+      '<div class="stat"><span>每日熱量 TDEE</span><b>' + Math.round(tdee) + '</b> 大卡</div>' +
+      '<div class="stat"><span>每日飲水量</span><b>' + Math.round(goal.water) + '</b> ml</div>' +
+      '<div class="stat"><span>活動量</span><b>' + ACT[actIndex].name + '</b></div>' +
+    '</div>' +
+    '<div class="grid3" style="margin-top:10px">' +
+      '<div class="stat"><span>碳水</span><b>' + Math.round(goal.carb) + '</b> g</div>' +
+      '<div class="stat"><span>蛋白質</span><b>' + Math.round(goal.protein) + '</b> g</div>' +
+      '<div class="stat"><span>脂肪</span><b>' + Math.round(goal.fat) + '</b> g</div>' +
+    '</div>';
+
+  save(localStorage, "profile", { sex: sex, age: age, h: h, w: w, act: actIndex });
+  renderToday();
+}
+
+// ===== 2. 拍照分析 =====
+function shrink(file) {
+  return new Promise(function (resolve, reject) {
+    let img = new Image();
+    img.onload = function () {
+      let scale = Math.min(1, 1024 / Math.max(img.width, img.height));
+      let c = document.createElement("canvas");
+      c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      resolve(c.toDataURL("image/jpeg", 0.85));
+    };
+    img.onerror = function () { reject(new Error("無法讀取圖片")); };
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+// 逾時或伺服器忙碌時，自動等 3 秒重試
+async function fetchRetry(url, options, tries) {
+  for (let i = 1; i <= tries; i++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(function () { ctrl.abort(); }, 60000);
+    try {
+      options.signal = ctrl.signal;
+      const res = await fetch(url, options);
+      clearTimeout(timer);
+      if ((res.status === 503 || res.status === 429) && i < tries) {
+        setStatus("伺服器忙碌，第 " + i + " 次重試中…");
+        await new Promise(function (r) { setTimeout(r, 3000); });
+        continue;
+      }
+      return res;
+    } catch (e) {
+      clearTimeout(timer);
+      if (i === tries) throw new Error(e.name === "AbortError" ? "等待逾時，請稍後再試" : e.message);
+      setStatus("連線失敗，第 " + i + " 次重試中…");
+      await new Promise(function (r) { setTimeout(r, 3000); });
+    }
+  }
+}
+
+function setStatus(msg, isErr) { $("status").textContent = msg; $("status").className = isErr ? "err" : ""; }
+
+async function analyze(file) {
+  let key = $("key").value.trim();
+  $("aiResult").innerHTML = ""; current = null;
+  if (key === "") { setStatus("請先貼上 Gemini 金鑰，再選照片。", true); return; }
+  save(sessionStorage, "gkey", key);
+  setStatus("分析中…");
+
+  try {
+    let dataUrl = await shrink(file);
+    $("prev").src = dataUrl; $("prev").style.display = "block";
+    let base64 = dataUrl.split(",")[1];
+
+    let prompt = "辨識這張餐點照片中的每一項食物，以台灣常見份量估算。" +
+      "只回傳 JSON，格式：" +
+      '{"items":[{"name":"品項","portion":"份量","kcal":數字,"protein":數字,"fat":數字,"carb":數字}]}' +
+      "蛋白質、脂肪、碳水單位為公克，熱量為大卡。若不是食物，items 為空陣列。";
+
+    let url = "https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent?key=" + key;
+    let response = await fetchRetry(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: "image/jpeg", data: base64 } }] }],
+        generationConfig: GEN_CONFIG
+      })
+    }, 3);
+
+    let data = await response.json();
+    if (!response.ok) { setStatus("錯誤：" + (data.error ? data.error.message : response.status), true); return; }
+
+    // 取最後一段文字，並去掉可能的 ```json 標記
+    let parts = data.candidates[0].content.parts.filter(function (p) { return p.text && !p.thought; });
+    let text = parts[parts.length - 1].text.replace(/```json|```/g, "").trim();
+    let items = JSON.parse(text).items;
+    if (!items || items.length === 0) { setStatus("沒有辨識到食物，請換一張照片。", true); return; }
+
+    current = items.map(function (x) {
+      return { name: String(x.name), portion: String(x.portion || ""), kcal: Number(x.kcal) || 0,
+               protein: Number(x.protein) || 0, fat: Number(x.fat) || 0, carb: Number(x.carb) || 0 };
+    });
+    setStatus("");
+    showAI();
+  } catch (e) {
+    setStatus("分析失敗：" + e.message, true);
+  }
+}
