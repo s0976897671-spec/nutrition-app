@@ -152,7 +152,7 @@ button:disabled{opacity:.5}
 
 <script>
 // ===== 設定（要換模型只改這裡）=====
-const MODEL = "gemini-4-hydrogen";
+const MODEL = "gemini-2.5-flash";
 // 如果想縮短等待時間，可在 Playground 的 Get code 查 thinking 的寫法，加進這個物件
 const GEN_CONFIG = { responseMimeType: "application/json" };
 
@@ -290,10 +290,16 @@ async function analyze(file) {
     if (!response.ok) { setStatus("錯誤：" + (data.error ? data.error.message : response.status), true); return; }
 
     // 取最後一段文字，並去掉可能的 ```json 標記
-    let parts = data.candidates[0].content.parts.filter(function (p) { return p.text && !p.thought; });
-    let text = parts[parts.length - 1].text.replace(/```json|```/g, "").trim();
-    let items = JSON.parse(text).items;
-    if (!items || items.length === 0) { setStatus("沒有辨識到食物，請換一張照片。", true); return; }
+    // 取最後一段文字，並自動擷取最外層的 { ... } JSON 區塊
+let parts = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts)
+  ? data.candidates[0].content.parts.filter(function (p) { return p.text && !p.thought; })
+  : [];
+if (!parts.length) throw new Error("AI 沒有回傳文字內容");
+let raw = parts[parts.length - 1].text;
+let m = raw.match(/\{[\s\S]*\}/);
+if (!m) throw new Error("AI 沒有回傳 JSON：" + raw.slice(0, 60));
+let items = JSON.parse(m[0]).items;
+
 
     current = items.map(function (x) {
       return { name: String(x.name), portion: String(x.portion || ""), kcal: Number(x.kcal) || 0,
