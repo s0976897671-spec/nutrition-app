@@ -173,7 +173,7 @@ const $ = function (id) { return document.getElementById(id); };
 
 function save(storage, k, v) { try { storage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 function load(storage, k) { try { return JSON.parse(storage.getItem(k)); } catch (e) { return null; } }
-function esc(s) { return String(s).replace(/[&<>"]/g, function (c) {
+function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
 
 // ===== 畫出活動量選項 =====
 function renderActs(selected) {
@@ -305,6 +305,7 @@ async function analyze(file) {
     setStatus("分析失敗：" + e.message, true);
   }
 }
+
 function total(list) {
   let t = { kcal: 0, protein: 0, fat: 0, carb: 0 };
   for (let i = 0; i < list.length; i++) {
