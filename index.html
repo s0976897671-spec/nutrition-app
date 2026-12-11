@@ -38,6 +38,7 @@ input:focus-visible,button:focus-visible{outline:3px solid var(--ac);outline-off
 .seg input,.act input{position:absolute;opacity:0;pointer-events:none}
 .seg span{display:block;text-align:center;padding:10px;border:1px solid var(--line);border-radius:10px;font-weight:600}
 .seg input:checked + span{background:var(--ac);color:var(--ac-ink);border-color:var(--ac)}
+.seg.three{grid-template-columns:repeat(3,1fr)}
 .act{margin-bottom:8px}
 .actbody{display:grid;grid-template-columns:1fr auto;gap:2px 8px;padding:11px 13px;border:1px solid var(--line);border-radius:12px}
 .actbody b{font-size:16px}
@@ -113,6 +114,13 @@ button:disabled{opacity:.5}
   <div class="sub">活動量（每個等級的定義如下，選最接近你的）</div>
   <div id="acts"></div>
 
+  <div class="sub">目標（減脂 −15%、維持不變、增肌 +10%；熱量不會低於基礎代謝）</div>
+  <div class="seg three">
+    <label><input type="radio" name="goal" value="0"><span>減脂</span></label>
+    <label><input type="radio" name="goal" value="1" checked><span>維持</span></label>
+    <label><input type="radio" name="goal" value="2"><span>增肌</span></label>
+  </div>
+
   <button id="calc">計算每日目標</button>
   <div id="res" style="margin-top:14px"></div>
 </section>
@@ -152,7 +160,7 @@ button:disabled{opacity:.5}
 
 <script>
 // ===== 設定（要換模型只改這裡）=====
-const MODEL = "gemini-3.5-flash-lite";
+const MODEL = "gemini-4-hydrogen";
 // 如果想縮短等待時間，可在 Playground 的 Get code 查 thinking 的寫法，加進這個物件
 const GEN_CONFIG = { responseMimeType: "application/json" };
 
@@ -162,6 +170,13 @@ const ACT = [
   { name: "輕度活動", f: 1.375, d: "每週輕鬆運動 1–3 天，例如散步、慢跑" },
   { name: "中度活動", f: 1.55,  d: "每週中等強度運動 3–5 天" },
   { name: "高度活動", f: 1.725, d: "每週高強度運動 6–7 天，或從事體力勞動" }
+];
+
+// ===== 目標：用 TDEE 乘上調整比例 =====
+const GOALS = [
+  { name: "減脂", m: 0.85 },
+  { name: "維持", m: 1 },
+  { name: "增肌", m: 1.1 }
 ];
 
 // ===== 全域變數 =====
@@ -190,22 +205,24 @@ function compute() {
   let w = parseFloat($("w").value), h = parseFloat($("h").value), age = parseFloat($("age").value);
   let sex = document.querySelector('input[name="sex"]:checked').value;
   let actIndex = parseInt(document.querySelector('input[name="act"]:checked').value, 10);
+  let gi = parseInt(document.querySelector('input[name="goal"]:checked').value, 10);
   if (!(w > 0 && h > 0 && age > 0)) { $("res").innerHTML = '<p class="hint">請輸入完整的年齡、身高、體重。</p>'; return; }
 
   let bmi = w / ((h / 100) * (h / 100));
   let bmiText = bmi < 18.5 ? "體重過輕" : (bmi < 25 ? "體重正常" : "體重過重");
   let bmr = 10 * w + 6.25 * h - 5 * age + (sex === "男" ? 5 : -161);
-  let tdee = bmr * ACT[actIndex].f;
+  let tdee = bmr * ACT[actIndex].f;                  // 維持體重的熱量
+  let target = Math.max(tdee * GOALS[gi].m, bmr);   // 目標熱量（不低於基礎代謝）
 
-  goal = { kcal: tdee, carb: tdee * 0.5 / 4, protein: tdee * 0.2 / 4, fat: tdee * 0.3 / 9, water: w * 35 };
+  goal = { kcal: target, carb: target * 0.5 / 4, protein: target * 0.2 / 4, fat: target * 0.3 / 9, water: w * 35 };
 
   $("res").innerHTML =
     '<div style="margin-bottom:10px">BMI <b>' + bmi.toFixed(1) + '</b><span class="badge">' + bmiText + '</span></div>' +
     '<div class="grid">' +
       '<div class="stat"><span>基礎代謝 BMR</span><b>' + Math.round(bmr) + '</b> 大卡</div>' +
-      '<div class="stat"><span>每日熱量 TDEE</span><b>' + Math.round(tdee) + '</b> 大卡</div>' +
+      '<div class="stat"><span>維持熱量 TDEE</span><b>' + Math.round(tdee) + '</b> 大卡</div>' +
       '<div class="stat"><span>每日飲水量</span><b>' + Math.round(goal.water) + '</b> ml</div>' +
-      '<div class="stat"><span>活動量</span><b>' + ACT[actIndex].name + '</b></div>' +
+      '<div class="stat"><span>目標熱量（' + GOALS[gi].name + '）</span><b>' + Math.round(target) + '</b> 大卡</div>' +
     '</div>' +
     '<div class="grid3" style="margin-top:10px">' +
       '<div class="stat"><span>碳水</span><b>' + Math.round(goal.carb) + '</b> g</div>' +
@@ -213,7 +230,7 @@ function compute() {
       '<div class="stat"><span>脂肪</span><b>' + Math.round(goal.fat) + '</b> g</div>' +
     '</div>';
 
-  save(localStorage, "profile", { sex: sex, age: age, h: h, w: w, act: actIndex });
+  save(localStorage, "profile", { sex: sex, age: age, h: h, w: w, act: actIndex, g: gi });
   renderToday();
 }
 
@@ -290,16 +307,10 @@ async function analyze(file) {
     if (!response.ok) { setStatus("錯誤：" + (data.error ? data.error.message : response.status), true); return; }
 
     // 取最後一段文字，並去掉可能的 ```json 標記
-    // 取最後一段文字，並自動擷取最外層的 { ... } JSON 區塊
-let parts = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts)
-  ? data.candidates[0].content.parts.filter(function (p) { return p.text && !p.thought; })
-  : [];
-if (!parts.length) throw new Error("AI 沒有回傳文字內容");
-let raw = parts[parts.length - 1].text;
-let m = raw.match(/\{[\s\S]*\}/);
-if (!m) throw new Error("AI 沒有回傳 JSON：" + raw.slice(0, 60));
-let items = JSON.parse(m[0]).items;
-
+    let parts = data.candidates[0].content.parts.filter(function (p) { return p.text && !p.thought; });
+    let text = parts[parts.length - 1].text.replace(/```json|```/g, "").trim();
+    let items = JSON.parse(text).items;
+    if (!items || items.length === 0) { setStatus("沒有辨識到食物，請換一張照片。", true); return; }
 
     current = items.map(function (x) {
       return { name: String(x.name), portion: String(x.portion || ""), kcal: Number(x.kcal) || 0,
@@ -395,6 +406,7 @@ $("clear").onclick = function () { log = []; save(localStorage, "log", { date: t
   renderActs(p ? p.act : 0);
   if (p) {
     document.querySelector('input[name="sex"][value="' + p.sex + '"]').checked = true;
+    if (p.g !== undefined) document.querySelector('input[name="goal"][value="' + p.g + '"]').checked = true;
     $("age").value = p.age; $("h").value = p.h; $("w").value = p.w;
     compute();
   }
