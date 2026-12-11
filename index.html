@@ -259,7 +259,7 @@ async function fetchRetry(url, options, tries) {
       options.signal = ctrl.signal;
       const res = await fetch(url, options);
       clearTimeout(timer);
-      if ((res.status === 503 || res.status === 429) && i < tries) {
+if (res.status === 503 && i < tries) {
         setStatus("伺服器忙碌，第 " + i + " 次重試中…");
         await new Promise(function (r) { setTimeout(r, 3000); });
         continue;
