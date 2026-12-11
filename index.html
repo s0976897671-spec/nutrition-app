@@ -162,7 +162,7 @@ button:disabled{opacity:.5}
 // ===== 設定（要換模型只改這裡）=====
 const MODEL = "gemini-4-hydrogen";
 // 如果想縮短等待時間，可在 Playground 的 Get code 查 thinking 的寫法，加進這個物件
-const GEN_CONFIG = { responseMimeType: "application/json" };
+const GEN_CONFIG = { responseMimeType: "application/json", thinkingConfig: { thinkingLevel: "low" } };
 
 // ===== 活動量定義（係數與你的 App Inventor 一致）=====
 const ACT = [
